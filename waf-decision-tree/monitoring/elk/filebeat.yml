@@ -1,0 +1,41 @@
+filebeat.inputs:
+  - type: filestream
+    id: docker-containers
+    enabled: true
+    # Docker stores one JSON file per container:
+    paths:
+      - /var/lib/docker/containers/*/*-json.log
+      - /root/.local/share/docker/containers/*/*-json.log
+      - /home/*/.local/share/docker/containers/*/*-json.log
+    parsers:
+      - container: ~          # parse Docker/CRI JSON log wrapper
+    exclude_files: ['\.gz$']
+    processors:
+      - add_docker_metadata: ~
+      - decode_json_fields:
+          fields: ["message"]
+          target: "json"
+          overwrite_keys: true
+      - rename:
+          fields:
+            - from: "json.x-waf-decision"
+              to:   "x_waf_decision"
+              ignore_missing: true
+            - from: "json.x-waf-score"
+              to:   "x_waf_score"
+              ignore_missing: true
+          ignore_missing: true
+      - convert:
+          fields:
+            - {from: "x_waf_score", to: "x_waf_score", type: "float", ignore_missing: true, fail_on_error: false}
+          ignore_missing: true
+          fail_on_error: false
+
+# Send to Elasticsearch inside the compose network
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "waf-logs-%{+yyyy.MM.dd}"
+
+setup.ilm.enabled: false
+logging.to_files: false
+logging.metrics.enabled: false

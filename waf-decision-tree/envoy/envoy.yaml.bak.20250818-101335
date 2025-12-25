@@ -1,0 +1,357 @@
+static_resources:
+  listeners:
+
+  # -------------------------
+  # HTTP listener (8080)
+  # -------------------------
+  - name: listener_http
+    address:
+      socket_address: { address: 0.0.0.0, port_value: 8080 }
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: ingress_http
+          codec_type: AUTO
+          route_config:
+            name: local_route_http
+            virtual_hosts:
+            - name: local_service_http
+              domains: ["*"]
+              # Security headers at vhost level (HTTP)
+              response_headers_to_add:
+              - header: { key: "x-content-type-options", value: "nosniff" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header: { key: "x-frame-options", value: "DENY" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header: { key: "referrer-policy", value: "no-referrer" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header:
+                  key: "content-security-policy"
+                  value: "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              routes:
+              - match: { prefix: "/captcha" }
+                route: { cluster: captcha_service, prefix_rewrite: "/" }
+              - match: { prefix: "/blocked" }
+                direct_response:
+                  status: 403
+                  body: { inline_string: "Access Denied by WAF" }
+              - match: { prefix: "/" }
+                route: { cluster: backend_service, timeout: 30s }
+          http_filters:
+          # Coraza/WASM WAF filter
+          - name: envoy.filters.http.wasm
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+              config:
+                name: "decision_tree_waf"
+                root_id: "decision_tree_waf"
+                vm_config:
+                  vm_id: "decision_tree_waf"
+                  runtime: "envoy.wasm.runtime.v8"
+                  code:
+                    local: { filename: "/etc/envoy/wasm/decision_tree.wasm" }
+                configuration:
+                  "@type": "type.googleapis.com/google.protobuf.StringValue"
+                  value: |
+                    {
+                      "threat_intel_url": "http://threat-intelligence:5001",
+                      "rl_agent_url": "http://rl-agent:5002",
+                      "captcha_url": "http://captcha:5000",
+                      "qdrant_url": "http://qdrant:6333",
+                      "exempt_prefixes": ["/captcha", "/metrics", "/health"],
+                      "rules": {
+                        "sql_injection": true,
+                        "xss": true,
+                        "path_traversal": true,
+                        "command_injection": true,
+                        "xxe": true,
+                        "ldap_injection": true,
+                        "rate_limiting": { "enabled": true, "requests_per_second": 100, "burst": 200 }
+                      }
+                    }
+          # RL shadow-eval (and optional test enforcement on /rl-enforce)
+          - name: envoy.filters.http.lua
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+              inline_code: |-
+                local ok, cjson = pcall(require, "cjson.safe")
+                if not ok then cjson = require("cjson") end
+
+                local ENFORCE_TEST_PREFIX = "/rl-enforce"
+
+                function envoy_on_request(handle)
+                  local hdrs = handle:headers()
+                  local method = hdrs:get(":method") or "GET"
+                  local path   = hdrs:get(":path") or "/"
+                  local waf_score = hdrs:get("x-waf-score") or "0"
+
+                  local body_tbl = { method = method, path = path, score = tonumber(waf_score) or 0 }
+                  local body = (cjson.encode and cjson.encode(body_tbl)) or "{}"
+
+                  local req = {
+                    [":method"] = "POST",
+                    [":path"] = "/predict",
+                    [":authority"] = "rl-agent",
+                    ["content-type"] = "application/json",
+                  }
+
+                  -- Call the RL cluster (named "rl_agent" below)
+                  local timeout_ms = 20
+                  local rh, rb = handle:httpCall("rl_agent", req, body, timeout_ms, false)
+
+                  if rh and rh[":status"] == "200" and rb then
+                    local j = cjson.decode(rb) or {}
+                    local dec = j.decision or "unknown"
+                    hdrs:add("x-rl-decision", dec)
+                    if j.proba then
+                      if j.proba.allow     then hdrs:add("x-rl-p-allow",     tostring(j.proba.allow)) end
+                      if j.proba.blocked   then hdrs:add("x-rl-p-blocked",   tostring(j.proba.blocked)) end
+                      if j.proba.challenge then hdrs:add("x-rl-p-challenge", tostring(j.proba.challenge)) end
+                    end
+                    if string.sub(path, 1, #ENFORCE_TEST_PREFIX) == ENFORCE_TEST_PREFIX and dec == "blocked" then
+                      handle:respond({[":status"]="403","x-rl-enforced"]="true"}, "Blocked by RL (test route)")
+                      return
+                    end
+                  else
+                    hdrs:add("x-rl-error", "unavailable")
+                  end
+                end
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          access_log:
+          - name: envoy.access_loggers.stdout
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              log_format:
+                json_format:
+                  start_time: "%START_TIME%"
+                  method: "%REQ(:METHOD)%"
+                  path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+                  protocol: "%PROTOCOL%"
+                  response_code: "%RESPONSE_CODE%"
+                  response_flags: "%RESPONSE_FLAGS%"
+                  bytes_received: "%BYTES_RECEIVED%"
+                  bytes_sent: "%BYTES_SENT%"
+                  duration_ms: "%DURATION%"
+                  x_waf_decision: "%RESP(x-waf-decision)%"
+                  x_waf_score: "%RESP(x-waf-score)%"
+                  # RL fields are request headers (set by Lua)
+                  x_rl_decision: "%REQ(X-RL-DECISION)%"
+                  x_rl_p_allow: "%REQ(X-RL-P-ALLOW)%"
+                  x_rl_p_blocked: "%REQ(X-RL-P-BLOCKED)%"
+                  x_rl_p_challenge: "%REQ(X-RL-P-CHALLENGE)%"
+                  x_rl_error: "%REQ(X-RL-ERROR)%"
+                  upstream_host: "%UPSTREAM_HOST%"
+                  user_agent: "%REQ(USER-AGENT)%"
+                  client_ip: "%DOWNSTREAM_REMOTE_ADDRESS%"
+
+  # -------------------------
+  # HTTPS listener (8443)
+  # -------------------------
+  - name: listener_https
+    address:
+      socket_address: { address: 0.0.0.0, port_value: 8443 }
+    filter_chains:
+    - transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+          common_tls_context:
+            tls_certificates:
+            - certificate_chain: { filename: "/etc/envoy/certs/server.crt" }
+              private_key:      { filename: "/etc/envoy/certs/server.key" }
+      filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: ingress_https
+          codec_type: AUTO
+          route_config:
+            name: local_route_https
+            virtual_hosts:
+            - name: local_service_https
+              domains: ["*"]
+              # Security headers at vhost level (HTTPS)
+              response_headers_to_add:
+              - header: { key: "strict-transport-security", value: "max-age=31536000; includeSubDomains" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header: { key: "x-content-type-options", value: "nosniff" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header: { key: "x-frame-options", value: "DENY" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header: { key: "referrer-policy", value: "no-referrer" }
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              - header:
+                  key: "content-security-policy"
+                  value: "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+                append_action: OVERWRITE_IF_EXISTS_OR_ADD
+              routes:
+              - match: { prefix: "/captcha" }
+                route: { cluster: captcha_service, prefix_rewrite: "/" }
+              - match: { prefix: "/blocked" }
+                direct_response:
+                  status: 403
+                  body: { inline_string: "Access Denied by WAF" }
+              - match: { prefix: "/" }
+                route: { cluster: backend_service, timeout: 30s }
+          http_filters:
+          - name: envoy.filters.http.wasm
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+              config:
+                name: "decision_tree_waf"
+                root_id: "decision_tree_waf"
+                vm_config:
+                  vm_id: "decision_tree_waf"
+                  runtime: "envoy.wasm.runtime.v8"
+                  code:
+                    local: { filename: "/etc/envoy/wasm/decision_tree.wasm" }
+                configuration:
+                  "@type": "type.googleapis.com/google.protobuf.StringValue"
+                  value: |
+                    {
+                      "threat_intel_url": "http://threat-intelligence:5001",
+                      "rl_agent_url": "http://rl-agent:5002",
+                      "captcha_url": "http://captcha:5000",
+                      "qdrant_url": "http://qdrant:6333",
+                      "exempt_prefixes": ["/captcha", "/metrics", "/health"],
+                      "rules": {
+                        "sql_injection": true,
+                        "xss": true,
+                        "path_traversal": true,
+                        "command_injection": true,
+                        "xxe": true,
+                        "ldap_injection": true,
+                        "rate_limiting": { "enabled": true, "requests_per_second": 100, "burst": 200 }
+                      }
+                    }
+          - name: envoy.filters.http.lua
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+              inline_code: |-
+                local ok, cjson = pcall(require, "cjson.safe")
+                if not ok then cjson = require("cjson") end
+
+                local ENFORCE_TEST_PREFIX = "/rl-enforce"
+
+                function envoy_on_request(handle)
+                  local hdrs = handle:headers()
+                  local method = hdrs:get(":method") or "GET"
+                  local path   = hdrs:get(":path") or "/"
+                  local waf_score = hdrs:get("x-waf-score") or "0"
+
+                  local body_tbl = { method = method, path = path, score = tonumber(waf_score) or 0 }
+                  local body = (cjson.encode and cjson.encode(body_tbl)) or "{}"
+
+                  local req = {
+                    [":method"] = "POST",
+                    [":path"] = "/predict",
+                    [":authority"] = "rl-agent",
+                    ["content-type"] = "application/json",
+                  }
+
+                  local timeout_ms = 20
+                  local rh, rb = handle:httpCall("rl_agent", req, body, timeout_ms, false)
+
+                  if rh and rh[":status"] == "200" and rb then
+                    local j = cjson.decode(rb) or {}
+                    local dec = j.decision or "unknown"
+                    hdrs:add("x-rl-decision", dec)
+                    if j.proba then
+                      if j.proba.allow     then hdrs:add("x-rl-p-allow",     tostring(j.proba.allow)) end
+                      if j.proba.blocked   then hdrs:add("x-rl-p-blocked",   tostring(j.proba.blocked)) end
+                      if j.proba.challenge then hdrs:add("x-rl-p-challenge", tostring(j.proba.challenge)) end
+                    end
+                    if string.sub(path, 1, #ENFORCE_TEST_PREFIX) == ENFORCE_TEST_PREFIX and dec == "blocked" then
+                      handle:respond({[":status"]="403","x-rl-enforced"]="true"}, "Blocked by RL (test route)")
+                      return
+                    end
+                  else
+                    hdrs:add("x-rl-error", "unavailable")
+                  end
+                end
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          access_log:
+          - name: envoy.access_loggers.stdout
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              log_format:
+                json_format:
+                  start_time: "%START_TIME%"
+                  method: "%REQ(:METHOD)%"
+                  path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+                  protocol: "%PROTOCOL%"
+                  response_code: "%RESPONSE_CODE%"
+                  response_flags: "%RESPONSE_FLAGS%"
+                  bytes_received: "%BYTES_RECEIVED%"
+                  bytes_sent: "%BYTES_SENT%"
+                  duration_ms: "%DURATION%"
+                  x_waf_decision: "%RESP(x-waf-decision)%"
+                  x_waf_score: "%RESP(x-waf-score)%"
+                  x_rl_decision: "%REQ(X-RL-DECISION)%"
+                  x_rl_p_allow: "%REQ(X-RL-P-ALLOW)%"
+                  x_rl_p_blocked: "%REQ(X-RL-P-BLOCKED)%"
+                  x_rl_p_challenge: "%REQ(X-RL-P-CHALLENGE)%"
+                  x_rl_error: "%REQ(X-RL-ERROR)%"
+                  upstream_host: "%UPSTREAM_HOST%"
+                  user_agent: "%REQ(USER-AGENT)%"
+                  client_ip: "%DOWNSTREAM_REMOTE_ADDRESS%"
+
+  clusters:
+  - name: backend_service
+    connect_timeout: 30s
+    type: LOGICAL_DNS
+    lb_policy: ROUND_ROBIN
+    load_assignment:
+      cluster_name: backend_service
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: backend, port_value: 80 }
+
+  - name: captcha_service
+    connect_timeout: 5s
+    type: LOGICAL_DNS
+    lb_policy: ROUND_ROBIN
+    load_assignment:
+      cluster_name: captcha_service
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: captcha, port_value: 5000 }
+
+  - name: threat_intelligence
+    connect_timeout: 5s
+    type: LOGICAL_DNS
+    lb_policy: ROUND_ROBIN
+    load_assignment:
+      cluster_name: threat_intelligence
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: threat-intelligence, port_value: 5001 }
+
+  - name: rl_agent
+    connect_timeout: 5s
+    type: LOGICAL_DNS
+    lb_policy: ROUND_ROBIN
+    load_assignment:
+      cluster_name: rl_agent
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: rl-agent, port_value: 5002 }
+
+admin:
+  address:
+    socket_address: { address: 0.0.0.0, port_value: 9901 }

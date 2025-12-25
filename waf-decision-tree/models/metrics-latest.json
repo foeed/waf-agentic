@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "dataset": "/app/data/training/run-20250818-144012/dataset.csv",
+  "samples": 4310,
+  "accuracy": 0.97,
+  "confusion": [
+    [3200, 0, 34],  
+    [0, 675, 0],
+    [0, 0, 401]
+  ],
+  "labels": ["allow(0)", "blocked(1)", "challenge(2)"],
+  "model": "/app/models/policy.keras"
+}

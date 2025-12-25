@@ -1,0 +1,1 @@
+start_time,client_ip,method,path,response_code,x_waf_decision,x_waf_score,bytes_received,bytes_sent

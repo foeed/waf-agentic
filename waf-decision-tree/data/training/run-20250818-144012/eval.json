@@ -1,0 +1,1 @@
+{"accuracy":1.0,"confusion":[[3234,0,0],[0,675,0],[0,0,401]],"dataset":"/app/data/training/run-20250818-144012/dataset.csv","labels":["allow(0)","blocked(1)","challenge(2)"],"model":"/app/models/policy.keras","ok":true,"samples":4310}

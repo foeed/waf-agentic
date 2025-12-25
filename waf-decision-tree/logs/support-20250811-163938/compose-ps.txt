@@ -1,0 +1,11 @@
+NAME                 IMAGE                                                  COMMAND                  SERVICE          CREATED       STATUS       PORTS
+waf-backend          nginx:alpine                                           "/docker-entrypoint.…"   backend          6 hours ago   Up 6 hours   80/tcp
+waf-captcha          waf-decision-tree_captcha                              "python app.py"          captcha          6 hours ago   Up 6 hours   0.0.0.0:5000->5000/tcp, [::]:5000->5000/tcp
+waf-elasticsearch    docker.elastic.co/elasticsearch/elasticsearch:8.11.0   "/bin/tini -- /usr/l…"   elasticsearch    6 hours ago   Up 6 hours   9200/tcp, 9300/tcp
+waf-envoy            waf-decision-tree_envoy                                "/docker-entrypoint.…"   envoy            6 hours ago   Up 6 hours   0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp, 0.0.0.0:8443->8443/tcp, [::]:8443->8443/tcp, 0.0.0.0:9901->9901/tcp, [::]:9901->9901/tcp, 10000/tcp
+waf-grafana          grafana/grafana                                        "/run.sh"                grafana          6 hours ago   Up 6 hours   0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
+waf-kibana           docker.elastic.co/kibana/kibana:8.11.0                 "/bin/tini -- /usr/l…"   kibana           6 hours ago   Up 6 hours   0.0.0.0:5601->5601/tcp, [::]:5601->5601/tcp
+waf-prometheus       prom/prometheus                                        "/bin/prometheus --c…"   prometheus       6 hours ago   Up 6 hours   0.0.0.0:9090->9090/tcp, [::]:9090->9090/tcp
+waf-qdrant           qdrant/qdrant                                          "./entrypoint.sh"        qdrant           6 hours ago   Up 6 hours   0.0.0.0:6333->6333/tcp, [::]:6333->6333/tcp, 6334/tcp
+waf-redis-exporter   oliver006/redis_exporter:v1.62.0                       "/redis_exporter --r…"   redis-exporter   6 hours ago   Up 6 hours   0.0.0.0:9121->9121/tcp, [::]:9121->9121/tcp
+waf-rl-agent         waf-decision-tree_rl-agent                             "python app.py"          rl-agent         6 hours ago   Up 6 hours   0.0.0.0:5002->5002/tcp, [::]:5002->5002/tcp

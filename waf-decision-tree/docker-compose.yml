@@ -1,0 +1,182 @@
+
+
+services:
+  envoy:
+    build: ./envoy
+    container_name: waf-envoy
+    user: root  
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+      - "9901:9901"
+    volumes:
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./wasm-filter/decision_tree.wasm:/etc/envoy/wasm/decision_tree.wasm:ro
+      - ./certs:/etc/envoy/certs:ro
+      - ./logs/envoy:/var/log/envoy
+    networks: [waf-network]
+    depends_on:
+      - backend
+      - captcha
+      - threat-intelligence
+      - rl-agent
+      - redis
+    restart: unless-stopped
+
+  backend:
+    image: nginx:alpine
+    container_name: waf-backend
+    volumes:
+      - ./backend/html:/usr/share/nginx/html:ro
+    networks: [waf-network]
+    restart: unless-stopped
+
+  captcha:
+    build: ./services/captcha
+    container_name: waf-captcha
+    environment:
+      - REDIS_HOST=redis
+    ports:            # <-- publish to host for health checks
+      - "5000:5000"
+    networks: [waf-network]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  threat-intelligence:
+    build: ./services/threat-intelligence
+    container_name: waf-threat-intel
+    environment:
+      - REDIS_HOST=redis
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_COLLECTION=waf_requests_v1
+    ports:            # <-- publish to host for health checks
+      - "5001:5001"
+    networks: [waf-network]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  rl-agent:
+    build: ./services/rl-agent
+    container_name: waf-rl-agent
+    environment:
+      - REDIS_HOST=redis
+      - FL_ENABLE=true
+      - FL_SERVER=fl-aggregator:8085
+      - FL_DP_SIGMA=0.0
+    volumes:
+      - ./models:/app/models
+    ports:            # <-- publish to host for health checks
+      - "5002:5002"
+    networks: [waf-network]
+    depends_on: [redis]
+    restart: unless-stopped
+  fl-aggregator:
+    build: ./services/fl-aggregator
+    container_name: waf-fl-aggregator
+    environment:
+      - FL_ADDRESS=0.0.0.0:8085
+      - FL_ROUNDS=50
+      - FL_MIN_CLIENTS=1
+      - FL_LOCAL_STEPS=10
+    ports:
+      - "8085:8085"   # Flower gRPC
+      - "8086:8086"   # HTTP health
+    networks: [waf-network]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: waf-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    networks: [waf-network]
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.62.0
+    container_name: waf-redis-exporter
+    command: ["--redis.addr=redis://redis:6379"]
+    ports:
+      - "9121:9121"
+    networks: [waf-network]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant
+    container_name: waf-qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    networks: [waf-network]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus
+    container_name: waf-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks: [waf-network]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana
+    container_name: waf-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=coraza123
+      - GF_INSTALL_PLUGINS=redis-datasource
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - grafana-data:/var/lib/grafana
+    networks: [waf-network]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: waf-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - xpack.security.enabled=false
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"           # <-- add this
+    networks: [waf-network]
+    restart: unless-stopped
+
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: waf-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    networks: [waf-network]
+    depends_on: [elasticsearch]
+    restart: unless-stopped
+
+networks:
+  waf-network:
+    driver: bridge
+
+volumes:
+  redis-data:
+  qdrant-data:
+  prometheus-data:
+  grafana-data:
+  elasticsearch-data:

@@ -1,0 +1,27 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'envoy'
+    metrics_path: /stats/prometheus
+    static_configs: [{ targets: ['envoy:9901'] }]
+
+  - job_name: 'captcha'
+    metrics_path: /metrics
+    static_configs: [{ targets: ['captcha:5000'] }]
+
+  - job_name: 'threat-intelligence'
+    metrics_path: /metrics
+    static_configs: [{ targets: ['threat-intelligence:5001'] }]
+
+  - job_name: 'rl-agent'
+    metrics_path: /metrics
+    static_configs: [{ targets: ['rl-agent:5002'] }]
+
+  - job_name: 'redis'
+    static_configs: [{ targets: ['redis-exporter:9121'] }]
+
+  - job_name: 'qdrant'
+    metrics_path: /metrics
+    static_configs: [{ targets: ['qdrant:6333'] }]

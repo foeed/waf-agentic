@@ -1,0 +1,12 @@
+services:
+  rl-agent:
+    user: "1000:1000"
+    environment:
+      - MODEL_DIR=/app/models
+      - TRAIN_DATA_GLOB=/app/data/training/*/dataset.csv
+      - CLASS_WEIGHT_ALLOW=1.0
+      - CLASS_WEIGHT_BLOCK=3.0
+      - CLASS_WEIGHT_CHALLENGE=0.8
+    volumes:
+      - /home/foeed/nextgen-waf/waf-decision-tree/data:/app/data:rw
+      - /home/foeed/nextgen-waf/waf-decision-tree/models:/app/models:rw

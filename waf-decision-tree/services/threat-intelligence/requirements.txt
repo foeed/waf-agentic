@@ -1,0 +1,6 @@
+Flask==3.0.0
+flask-cors==4.0.0
+redis==5.0.1
+requests==2.31.0
+prometheus-client==0.20.0
+qdrant-client==1.7.3

@@ -1,0 +1,1 @@
+{"accuracy":0.8466033601168736,"confusion":[[859,59,0],[150,150,0],[1,0,150]],"dataset":"/app/data/training/run-20250817-162536/dataset.csv","ok":true,"samples":1369}

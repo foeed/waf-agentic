@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Protected Application</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        .status {
+            background: #4CAF50;
+            color: white;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+        .info {
+            background: #f4f4f4;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <h1>Protected Application</h1>
+    <div class="status">✓ Successfully accessed through WAF</div>
+    
+    <div class="info">
+        <h3>WAF Decision Tree Active</h3>
+        <p>This application is protected by an AI-powered Web Application Firewall with:</p>
+        <ul>
+            <li>Real-time threat detection</li>
+            <li>Machine learning-based decision making</li>
+            <li>CAPTCHA challenges for suspicious requests</li>
+            <li>Continuous learning through feedback</li>
+        </ul>
+    </div>
+    
+    <div class="info">
+        <h3>Test the WAF</h3>
+        <p>Try these test vectors to see the WAF in action:</p>
+        <ul>
+            <li><a href="/?id=1' OR '1'='1">SQL Injection Test</a> (will be blocked)</li>
+            <li><a href="/?input=<script>alert('xss')</script>">XSS Test</a> (will trigger challenge)</li>
+            <li><a href="/../../etc/passwd">Path Traversal Test</a> (will be blocked)</li>
+        </ul>
+    </div>
+</body>
+</html>
